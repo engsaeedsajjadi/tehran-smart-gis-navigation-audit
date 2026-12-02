@@ -1,0 +1,37 @@
+services:
+  db:
+    image: postgis/postgis:16-3.5
+    environment:
+      POSTGRES_DB: tehran_gis
+      POSTGRES_USER: gis
+      POSTGRES_PASSWORD: gis
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgis_data:/var/lib/postgresql/data
+      - ./backend/sql:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U gis -d tehran_gis"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  api:
+    build:
+      context: ./backend
+    environment:
+      DATABASE_URL: postgresql://gis:gis@db:5432/tehran_gis
+      ROUTING_BASE_URL: ${ROUTING_BASE_URL:-}
+      ROUTING_API_KEY: ${ROUTING_API_KEY:-}
+      MAX_GEOJSON_BYTES: ${MAX_GEOJSON_BYTES:-10000000}
+      MAX_GEOJSON_FEATURES: ${MAX_GEOJSON_FEATURES:-20000}
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  postgis_data:
