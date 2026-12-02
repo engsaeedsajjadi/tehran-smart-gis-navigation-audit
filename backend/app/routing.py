@@ -1,3 +1,5 @@
+import json
+import math
 from typing import Literal
 
 import httpx
@@ -80,7 +82,7 @@ async def calculate_route(
         ) from exc
 
     features = provider_data.get("features") if isinstance(provider_data, dict) else None
-    if not isinstance(features, list) or not features:
+    if not isinstance(features, list) or not features or not isinstance(features[0], dict):
         raise HTTPException(
             status_code=502,
             detail={"code": "ROUTING_PROVIDER_INVALID_RESPONSE"},
@@ -96,13 +98,27 @@ async def calculate_route(
             detail={"code": "ROUTING_PROVIDER_INVALID_GEOMETRY"},
         ) from exc
 
-    summary = route_feature.get("properties", {}).get("summary", {})
-    distance_m = summary.get("distance")
-    duration_s = summary.get("duration")
-    if not isinstance(distance_m, (int, float)) or not isinstance(duration_s, (int, float)):
+    properties = route_feature.get("properties")
+    summary = properties.get("summary") if isinstance(properties, dict) else None
+    if not isinstance(summary, dict):
         raise HTTPException(
             status_code=502,
             detail={"code": "ROUTING_PROVIDER_MISSING_SUMMARY"},
+        )
+
+    distance_m = summary.get("distance")
+    duration_s = summary.get("duration")
+    if (
+        not isinstance(distance_m, (int, float))
+        or not isinstance(duration_s, (int, float))
+        or not math.isfinite(float(distance_m))
+        or not math.isfinite(float(duration_s))
+        or distance_m < 0
+        or duration_s < 0
+    ):
+        raise HTTPException(
+            status_code=502,
+            detail={"code": "ROUTING_PROVIDER_INVALID_SUMMARY"},
         )
 
     profile_to_mode = {
@@ -129,7 +145,7 @@ async def calculate_route(
             ORDER BY priority DESC
             LIMIT 100
             """,
-            (mode_scope, __import__("json").dumps(geometry, separators=(",", ":"))),
+            (mode_scope, json.dumps(geometry, separators=(",", ":"))),
         )
         violations = await cursor.fetchall()
 
