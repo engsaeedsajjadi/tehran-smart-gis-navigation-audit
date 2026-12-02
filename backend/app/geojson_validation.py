@@ -21,6 +21,10 @@ def _is_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
+def _reject_json_constant(value: str):
+    raise GeoJSONValidationError(f"non-standard JSON numeric constant is not allowed: {value}")
+
+
 def _iter_positions(node: Any):
     if not isinstance(node, list):
         return
@@ -47,12 +51,15 @@ def validate_geometry(geometry: Any) -> dict[str, Any]:
         raise GeoJSONValidationError("geometry has no coordinate positions")
 
     for position in positions:
-        longitude, latitude = position[0], position[1]
-        if not math.isfinite(float(longitude)) or not math.isfinite(float(latitude)):
+        if len(position) not in (2, 3) or not all(_is_number(value) for value in position):
+            raise GeoJSONValidationError("each coordinate must contain two or three numeric ordinates")
+        if not all(math.isfinite(float(value)) for value in position):
             raise GeoJSONValidationError("coordinates must be finite numbers")
-        if not -180 <= float(longitude) <= 180:
+
+        longitude, latitude = float(position[0]), float(position[1])
+        if not -180 <= longitude <= 180:
             raise GeoJSONValidationError("longitude must be between -180 and 180")
-        if not -90 <= float(latitude) <= 90:
+        if not -90 <= latitude <= 90:
             raise GeoJSONValidationError("latitude must be between -90 and 90")
 
     return geometry
@@ -60,12 +67,19 @@ def validate_geometry(geometry: Any) -> dict[str, Any]:
 
 def parse_feature_collection(raw: bytes, max_features: int):
     try:
-        document = json.loads(raw.decode("utf-8"))
+        document = json.loads(
+            raw.decode("utf-8"),
+            parse_constant=_reject_json_constant,
+        )
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise GeoJSONValidationError("file must contain valid UTF-8 GeoJSON") from exc
 
     if not isinstance(document, dict) or document.get("type") != "FeatureCollection":
         raise GeoJSONValidationError("top-level GeoJSON type must be FeatureCollection")
+    if document.get("crs") is not None:
+        raise GeoJSONValidationError(
+            "legacy GeoJSON CRS declarations are not supported; transform coordinates to WGS84 (EPSG:4326)"
+        )
 
     features = document.get("features")
     if not isinstance(features, list) or not features:
@@ -83,8 +97,10 @@ def parse_feature_collection(raw: bytes, max_features: int):
             raise GeoJSONValidationError(f"item {index} is not a GeoJSON Feature")
 
         geometry = validate_geometry(feature.get("geometry"))
-        properties = feature.get("properties") or {}
-        if not isinstance(properties, dict):
+        properties = feature.get("properties")
+        if properties is None:
+            properties = {}
+        elif not isinstance(properties, dict):
             raise GeoJSONValidationError(f"properties of feature {index} must be an object")
 
         external_id = feature.get("id")
